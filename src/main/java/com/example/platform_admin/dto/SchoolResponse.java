@@ -24,6 +24,12 @@ public class SchoolResponse {
     private String plan;
     private LocalDateTime onboardedAt;
     private String notes;
+    private String metricsEndpoint;
+    /** Whether a metrics secret is configured. The secret value itself is never returned. */
+    private boolean metricsSecretSet;
+    private LocalDateTime lastMetricFetchAt;
+    private String lastMetricFetchStatus;
+    private String lastMetricFetchError;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private List<Product> activeProducts;
@@ -41,6 +47,11 @@ public class SchoolResponse {
         r.plan = school.getPlan();
         r.onboardedAt = school.getOnboardedAt();
         r.notes = school.getNotes();
+        r.metricsEndpoint = school.getMetricsEndpoint();
+        r.metricsSecretSet = school.getMetricsSecret() != null && !school.getMetricsSecret().isBlank();
+        r.lastMetricFetchAt = school.getLastMetricFetchAt();
+        r.lastMetricFetchStatus = school.getLastMetricFetchStatus();
+        r.lastMetricFetchError = school.getLastMetricFetchError();
         r.createdAt = school.getCreatedAt();
         r.updatedAt = school.getUpdatedAt();
         r.activeProducts = activeProducts;

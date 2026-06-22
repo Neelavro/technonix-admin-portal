@@ -8,7 +8,8 @@ import java.util.List;
 import java.util.Optional;
 
 public interface SchoolMetricSnapshotRepository extends JpaRepository<SchoolMetricSnapshot, Long> {
-    List<SchoolMetricSnapshot> findBySchoolId(Long schoolId);
+    List<SchoolMetricSnapshot> findBySchoolIdOrderBySnapshotAtDesc(Long schoolId);
     List<SchoolMetricSnapshot> findBySchoolIdAndSnapshotDateBetween(Long schoolId, LocalDate from, LocalDate to);
-    Optional<SchoolMetricSnapshot> findTopBySchoolIdOrderBySnapshotDateDesc(Long schoolId);
+    Optional<SchoolMetricSnapshot> findTopBySchoolIdOrderBySnapshotAtDesc(Long schoolId);
+    Optional<SchoolMetricSnapshot> findTopBySchoolIdAndFetchStatusOrderBySnapshotAtDesc(Long schoolId, String fetchStatus);
 }

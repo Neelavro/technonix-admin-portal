@@ -25,4 +25,9 @@ public class SchoolRequest {
     private String plan;
 
     private String notes;
+
+    /** URL of the school's GET /api/platform/metrics endpoint. */
+    private String metricsEndpoint;
+    /** Shared secret sent as X-Platform-Secret to the metrics endpoint. */
+    private String metricsSecret;
 }

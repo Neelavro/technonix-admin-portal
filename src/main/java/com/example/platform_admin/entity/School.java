@@ -33,6 +33,20 @@ public class School {
     @Column(columnDefinition = "TEXT")
     private String notes;
 
+    // ── Live metrics integration ──────────────────────────────────────────
+    /** Full URL to the school's GET /api/platform/metrics endpoint. */
+    @Column(name = "metrics_endpoint", length = 500)
+    private String metricsEndpoint;
+    /** Shared secret sent as X-Platform-Secret. Stored plain for now; move to
+        the credential vault later if multi-tenant key rotation matters. */
+    @Column(name = "metrics_secret", length = 255)
+    private String metricsSecret;
+    private LocalDateTime lastMetricFetchAt;
+    @Column(length = 20)
+    private String lastMetricFetchStatus; // SUCCESS / FAILED / null
+    @Column(length = 1000)
+    private String lastMetricFetchError;
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

@@ -106,5 +106,14 @@ public class SchoolService {
         school.setTimezone(request.getTimezone());
         school.setPlan(request.getPlan());
         school.setNotes(request.getNotes());
+        if (request.getMetricsEndpoint() != null) {
+            school.setMetricsEndpoint(request.getMetricsEndpoint().trim().isEmpty()
+                    ? null : request.getMetricsEndpoint().trim());
+        }
+        // Only update the secret if a non-blank value was sent — empty input leaves
+        // the existing secret in place (so editing a school doesn't accidentally wipe it).
+        if (request.getMetricsSecret() != null && !request.getMetricsSecret().isBlank()) {
+            school.setMetricsSecret(request.getMetricsSecret().trim());
+        }
     }
 }
