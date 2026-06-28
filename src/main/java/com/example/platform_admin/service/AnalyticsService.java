@@ -1,11 +1,9 @@
 package com.example.platform_admin.service;
 
 import com.example.platform_admin.config.EntityNotFoundException;
-import com.example.platform_admin.entity.BillingRateType;
-import com.example.platform_admin.entity.PlatformBillingRecord;
+import com.example.platform_admin.dto.BillingPeriodSummary;
 import com.example.platform_admin.entity.SchoolBillingRate;
 import com.example.platform_admin.entity.SchoolMetricSnapshot;
-import com.example.platform_admin.repository.PlatformBillingRecordRepository;
 import com.example.platform_admin.repository.SchoolBillingRateRepository;
 import com.example.platform_admin.repository.SchoolMetricSnapshotRepository;
 import com.example.platform_admin.repository.SchoolRepository;
@@ -19,12 +17,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Rebuilt on top of the new metric-poll architecture. The fields used by the
- * platform dashboard are derived from the latest auto-poll snapshot per school:
- *   - totalStudents     ← sum of latest activeEnrollments
- *   - totalMrr          ← sum of finance.totalCollected (parsed from metricsJson)
- *   - totalOutstanding  ← sum of finance.totalOutstanding
- * Missing values are treated as zero; the dashboard tolerates partial data.
+ * Dashboard data source. All money figures are platform-owner-centric
+ * (TECHNONIX's earnings/dues), never what schools collect from students.
+ *
+ * Drives:
+ *   - "This Period (current 15→15)" pie:  Gathered / Outstanding
+ *   - "Lifetime" pie:                     Settled / Unsettled
+ *   - Headline counters: schools, students, period billed, lifetime gathered
  */
 @Service
 @RequiredArgsConstructor
@@ -33,7 +32,7 @@ public class AnalyticsService {
     private final SchoolMetricSnapshotRepository snapshotRepository;
     private final SchoolRepository schoolRepository;
     private final SchoolBillingRateRepository billingRateRepository;
-    private final PlatformBillingRecordRepository billingRecordRepository;
+    private final BillingService billingService;
 
     public List<SchoolMetricSnapshot> getSnapshots(Long schoolId, LocalDate from, LocalDate to) {
         if (from != null && to != null) {
@@ -48,20 +47,15 @@ public class AnalyticsService {
     }
 
     /**
-     * Platform-owner-centric summary. Every money figure is what TECHNONIX
-     * has earned / is owed, never what the schools themselves are collecting.
+     * Dashboard payload. Returns:
+     *   totalSchools, totalStudents
+     *   thisPeriod  → BillingPeriodSummary for the current 15→15 window
+     *   lifetime    → BillingPeriodSummary over every bill ever generated
+     *   projectedThisMonth → rate-card × enrolment estimate for schools that
+     *                        don't yet have a bill row for the current period
      *
-     *   totalStudents     — total active enrolments across every school
-     *                       (drives the "what's my reach" metric)
-     *   totalMrr          — sum of billing_records.commission_amount where
-     *                       status = SETTLED. This is platform's *realised*
-     *                       revenue — schools that have actually paid us.
-     *   totalOutstanding  — (unsettled past bills) + (projected current month
-     *                       from rate-cards × latest enrolments). What
-     *                       schools collectively still owe us.
-     *   projectedThisMonth, unsettledPastBills — the two halves of
-     *                       totalOutstanding, exposed separately so the UI
-     *                       can show them split.
+     * The legacy keys (totalMrr, totalOutstanding) are kept so older client
+     * code still works while the dashboard is being upgraded.
      */
     public Map<String, Object> getPlatformSummary() {
         long totalSchools = schoolRepository.count();
@@ -77,40 +71,35 @@ public class AnalyticsService {
                     computeProjectedForSchool(schoolId, s.getActiveEnrollments()));
         }
 
-        // Platform revenue actually realised: SETTLED billing records only.
-        BigDecimal totalMrr = billingRecordRepository.findAll().stream()
-                .filter(r -> r.getStatus() != null
-                          && "SETTLED".equalsIgnoreCase(r.getStatus())
-                          && r.getCommissionAmount() != null)
-                .map(PlatformBillingRecord::getCommissionAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // Past bills still unpaid by schools.
-        BigDecimal unsettledPastBills = billingRecordRepository.findAll().stream()
-                .filter(r -> r.getStatus() != null
-                          && !"SETTLED".equalsIgnoreCase(r.getStatus())
-                          && r.getCommissionAmount() != null)
-                .map(PlatformBillingRecord::getCommissionAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        BigDecimal totalOutstanding = unsettledPastBills.add(projectedThisMonth);
+        LocalDate periodStart = BillingService.currentPeriodStart();
+        LocalDate periodEnd = BillingService.currentPeriodEnd();
+        BillingPeriodSummary thisPeriod = billingService.summarizeForPeriod(periodStart, periodEnd);
+        BillingPeriodSummary lifetime = billingService.summarizeLifetime();
 
         Map<String, Object> summary = new HashMap<>();
         summary.put("totalSchools", totalSchools);
         summary.put("totalStudents", totalStudents);
-        summary.put("totalMrr", totalMrr);
-        summary.put("totalOutstanding", totalOutstanding);
+        summary.put("thisPeriod", thisPeriod);
+        summary.put("lifetime", lifetime);
         summary.put("projectedThisMonth", projectedThisMonth);
-        summary.put("unsettledPastBills", unsettledPastBills);
+
+        // Back-compat keys for the existing simple stat cards.
+        summary.put("totalMrr", lifetime.getGathered());
+        BigDecimal pastOutstanding = lifetime.getOutstanding();
+        BigDecimal currentOutstanding = thisPeriod.getOutstanding();
+        // If no bills yet exist for the current period, fall back to projection.
+        if (thisPeriod.getBillsCount() == 0) {
+            currentOutstanding = projectedThisMonth;
+        }
+        summary.put("totalOutstanding", pastOutstanding.add(currentOutstanding));
+        summary.put("unsettledPastBills", pastOutstanding);
         return summary;
     }
 
     /**
      * What one school owes us for THIS month based on its rate cards and
-     * the latest snapshot's active enrollment count.
-     *
-     * Public so the per-school detail page (and the school-facing
-     * "what do I owe" view) can call the exact same calculation.
+     * the latest snapshot's active enrollment count. Used as the projection
+     * when no bill row exists yet for the current period.
      */
     public BigDecimal computeProjectedForSchool(Long schoolId, Long activeEnrollments) {
         BigDecimal total = BigDecimal.ZERO;
@@ -128,5 +117,4 @@ public class AnalyticsService {
         }
         return total;
     }
-
 }

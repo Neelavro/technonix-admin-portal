@@ -3,17 +3,27 @@ package com.example.platform_admin.controller;
 import com.example.platform_admin.dto.ApiResponse;
 import com.example.platform_admin.dto.BillingLineRequest;
 import com.example.platform_admin.dto.BillingRecordRequest;
+import com.example.platform_admin.dto.BillingRecordSummary;
+import com.example.platform_admin.dto.BulkGenerateResult;
 import com.example.platform_admin.dto.GenerateBillingRequest;
+import com.example.platform_admin.dto.RecordPaymentRequest;
+import com.example.platform_admin.entity.PlatformBillingRecord;
 import com.example.platform_admin.service.AuditLogService;
 import com.example.platform_admin.service.BillingService;
 import com.example.platform_admin.util.IpExtractorUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/billing")
@@ -29,6 +39,56 @@ public class BillingController {
             @RequestParam(required = false) String status) {
         return ResponseEntity.ok(ApiResponse.success("Billing records retrieved",
                 billingService.getAll(schoolId, status)));
+    }
+
+    /**
+     * Paginated bill search powering the /billing/bills list page.
+     *
+     *   GET /api/billing/search
+     *     ?periodStart=2026-06-15&periodEnd=2026-07-15   (optional)
+     *     &q=greenwood                                    (school-name LIKE)
+     *     &statusMode=OUTSTANDING|SETTLED|ALL             (default ALL)
+     *     &page=0&size=30
+     *
+     * Results sorted by outstanding (total − paid) DESC.
+     */
+    @GetMapping("/search")
+    public ResponseEntity<ApiResponse> search(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodStart,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate periodEnd,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false, defaultValue = "ALL") String statusMode,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "30") int size) {
+        Page<PlatformBillingRecord> res = billingService.searchPaged(
+                periodStart, periodEnd, q, statusMode, page, size);
+        Map<String, Object> body = new HashMap<>();
+        body.put("content", res.getContent().stream().map(BillingRecordSummary::from).toList());
+        body.put("page", res.getNumber());
+        body.put("size", res.getSize());
+        body.put("totalElements", res.getTotalElements());
+        body.put("totalPages", res.getTotalPages());
+        return ResponseEntity.ok(ApiResponse.success("Bills retrieved", body));
+    }
+
+    /** Current 15→15 window — useful for the dashboard / list-page default filter. */
+    @GetMapping("/current-period")
+    public ResponseEntity<ApiResponse> getCurrentPeriod() {
+        Map<String, Object> period = new HashMap<>();
+        period.put("periodStart", BillingService.currentPeriodStart());
+        period.put("periodEnd", BillingService.currentPeriodEnd());
+        return ResponseEntity.ok(ApiResponse.success("Current billing period", period));
+    }
+
+    /**
+     * All bills for one school, ordered newest first. Drives the "school
+     * billing history" detail page on the platform side.
+     */
+    @GetMapping("/by-school/{schoolId}")
+    public ResponseEntity<ApiResponse> getBySchool(@PathVariable Long schoolId) {
+        var rows = billingService.getBySchool(schoolId).stream()
+                .map(BillingRecordSummary::from).toList();
+        return ResponseEntity.ok(ApiResponse.success("School bills", rows));
     }
 
     @PostMapping
@@ -71,7 +131,38 @@ public class BillingController {
                 .body(ApiResponse.success("Invoice generated", detail));
     }
 
-    // ── Line item management (PENDING records only) ──────────────────────
+    /**
+     * Generate one bill per school for the current 15→15 period. Idempotent —
+     * skips schools that already have a bill for the period.
+     */
+    @PostMapping("/generate-current")
+    public ResponseEntity<ApiResponse> generateCurrent(Authentication auth,
+                                                        HttpServletRequest httpRequest) {
+        BulkGenerateResult result = billingService.generateForAllSchoolsCurrentPeriod();
+        String ip = IpExtractorUtil.extractIp(httpRequest);
+        auditLogService.log(getAdminId(auth), auth.getName(), "GENERATE_BULK", "BillingRecord",
+                result.getPeriodStart().toString(), ip,
+                "Bulk-generated bills for current period: created=" + result.getCreated()
+                        + " skipped=" + result.getSkipped() + " failed=" + result.getFailed());
+        return ResponseEntity.ok(ApiResponse.success("Bulk generation complete", result));
+    }
+
+    /** Record a (full or partial) payment against a bill. */
+    @PostMapping("/{id}/payments")
+    public ResponseEntity<ApiResponse> recordPayment(
+            @PathVariable Long id,
+            @Valid @RequestBody RecordPaymentRequest req,
+            Authentication auth,
+            HttpServletRequest httpRequest) {
+        var detail = billingService.recordPayment(id, req);
+        String ip = IpExtractorUtil.extractIp(httpRequest);
+        auditLogService.log(getAdminId(auth), auth.getName(), "RECORD_PAYMENT", "BillingRecord",
+                id.toString(), ip,
+                "Recorded payment ৳" + req.getAmount() + " (status → " + detail.getStatus() + ")");
+        return ResponseEntity.ok(ApiResponse.success("Payment recorded", detail));
+    }
+
+    // ── Line item management (no payments yet) ───────────────────────────
 
     @PostMapping("/{id}/lines")
     public ResponseEntity<ApiResponse> addLine(

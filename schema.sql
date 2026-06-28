@@ -218,24 +218,30 @@ CREATE TABLE IF NOT EXISTS school_billing_rates (
 );
 
 -- ── platform_billing_records (invoice headers) ─────────────────────────────
+-- Status is derived from paid_amount vs total_amount:
+--   paid >= total > 0  → SETTLED
+--   paid > 0            → PARTIAL
+--   paid == 0           → PENDING
 CREATE TABLE IF NOT EXISTS platform_billing_records (
   id                  BIGINT          NOT NULL AUTO_INCREMENT,
   school_id           BIGINT              NULL,
   school_name         VARCHAR(255)        NULL,
   period_start        DATE                NULL,
   period_end          DATE                NULL,
+  due_date            DATE                NULL,    -- period_end + 15 days
   total_transactions  INT                 NULL,
   total_amount        DECIMAL(15,2)       NULL,
   commission_rate     DECIMAL(8,4)        NULL,
   commission_amount   DECIMAL(15,2)       NULL,
-  status              VARCHAR(20)         NULL,    -- PENDING | INVOICED | SETTLED
+  paid_amount         DECIMAL(15,2)   NOT NULL DEFAULT 0,
+  status              VARCHAR(20)         NULL,    -- PENDING | PARTIAL | SETTLED
   invoiced_at         DATETIME(6)         NULL,
   settled_at          DATETIME(6)         NULL,
   notes               TEXT                NULL,
   PRIMARY KEY (id),
-  KEY idx_billing_school_id (school_id),
+  KEY idx_billing_school (school_id),
   KEY idx_billing_status (status),
-  KEY idx_billing_period_start (period_start),
+  KEY idx_billing_period (period_start, period_end),
   CONSTRAINT fk_billing_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE
 );
 

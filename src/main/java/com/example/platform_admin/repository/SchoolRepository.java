@@ -10,4 +10,5 @@ public interface SchoolRepository extends JpaRepository<School, Long> {
     List<School> findByStatus(SchoolStatus status);
     List<School> findByPlan(String plan);
     boolean existsByContactEmail(String contactEmail);
+    java.util.Optional<School> findByMetricsSecret(String secret);
 }
