@@ -79,8 +79,9 @@ public class BillingService {
         record.setCommissionRate(request.getCommissionRate());
         record.setCommissionAmount(commissionAmount);
         record.setPaidAmount(BigDecimal.ZERO);
-        record.setStatus("PENDING");
+        record.setReportedAmount(BigDecimal.ZERO);
         record.setNotes(request.getNotes());
+        deriveStatus(record);
         return billingRepository.save(record);
     }
 
@@ -130,14 +131,16 @@ public class BillingService {
         record.setPeriodStart(periodStart);
         record.setPeriodEnd(periodEnd);
         record.setDueDate(dueDateFor(periodEnd));
-        record.setStatus("PENDING");
+        record.setStatus("DRAFT");
         record.setPaidAmount(BigDecimal.ZERO);
+        record.setReportedAmount(BigDecimal.ZERO);
         record.setNotes("Auto-generated 15→15 cycle from active rates + latest metrics snapshot");
         record.setTotalAmount(BigDecimal.ZERO);
         record.setCommissionAmount(BigDecimal.ZERO);
         record.setCommissionRate(BigDecimal.ZERO);
         record.setTotalTransactions(0);
-        record.setInvoicedAt(LocalDateTime.now());
+        // invoicedAt intentionally NOT set — the bill starts as DRAFT and
+        // becomes SENT only when the admin clicks "Send to School".
         PlatformBillingRecord saved = billingRepository.save(record);
 
         BigDecimal total = BigDecimal.ZERO;
@@ -314,26 +317,44 @@ public class BillingService {
     // ── Status / payment ─────────────────────────────────────────────────
 
     /**
-     * Status is derived from paidAmount vs totalAmount:
-     *   paid >= total > 0 → SETTLED
-     *   paid > 0          → PARTIAL
-     *   paid == 0         → PENDING
+     * Status is derived from invoicedAt + reportedAmount + paidAmount:
+     *
+     *   invoiced_at IS NULL           → DRAFT
+     *   reported > paid               → AWAITING_VERIFICATION
+     *   paid >= total > 0             → SETTLED
+     *   paid > 0 && paid < total      → PARTIAL
+     *   otherwise (sent, no payment)  → SENT
      */
     private void deriveStatus(PlatformBillingRecord r) {
-        BigDecimal total = r.getTotalAmount() != null ? r.getTotalAmount() : BigDecimal.ZERO;
-        BigDecimal paid = r.getPaidAmount() != null ? r.getPaidAmount() : BigDecimal.ZERO;
+        BigDecimal total    = r.getTotalAmount()    != null ? r.getTotalAmount()    : BigDecimal.ZERO;
+        BigDecimal paid     = r.getPaidAmount()     != null ? r.getPaidAmount()     : BigDecimal.ZERO;
+        BigDecimal reported = r.getReportedAmount() != null ? r.getReportedAmount() : BigDecimal.ZERO;
+
+        if (r.getInvoicedAt() == null) {
+            r.setStatus("DRAFT");
+            r.setSettledAt(null);
+            return;
+        }
         if (total.signum() > 0 && paid.compareTo(total) >= 0) {
             r.setStatus("SETTLED");
             if (r.getSettledAt() == null) r.setSettledAt(LocalDateTime.now());
+            return;
+        }
+        r.setSettledAt(null);
+        if (reported.compareTo(paid) > 0) {
+            r.setStatus("AWAITING_VERIFICATION");
         } else if (paid.signum() > 0) {
             r.setStatus("PARTIAL");
-            r.setSettledAt(null);
         } else {
-            r.setStatus("PENDING");
-            r.setSettledAt(null);
+            r.setStatus("SENT");
         }
     }
 
+    /**
+     * Admin-side direct entry: bumps the verified paid_amount straight up.
+     * Used when the platform receives money outside of the school-side
+     * "Mark as Paid" report flow (e.g. wire transfer with no prior report).
+     */
     @Transactional
     public BillingRecordDetailResponse recordPayment(Long recordId, RecordPaymentRequest req) {
         PlatformBillingRecord record = getRecord(recordId);
@@ -347,20 +368,105 @@ public class BillingService {
                             + " (current paid: ৳" + paid + ")");
         }
         record.setPaidAmount(newPaid);
-        if (req.getNote() != null && !req.getNote().isBlank()) {
-            String existing = record.getNotes() == null ? "" : record.getNotes();
-            String stamp = LocalDate.now() + ": +৳" + req.getAmount() + " (" + req.getNote().trim() + ")";
-            record.setNotes(existing.isBlank() ? stamp : (existing + "\n" + stamp));
-        }
+        // Keep reported in sync so the bill doesn't stay AWAITING_VERIFICATION
+        // when the admin paid past what the school had reported.
+        BigDecimal reported = record.getReportedAmount() != null ? record.getReportedAmount() : BigDecimal.ZERO;
+        if (newPaid.compareTo(reported) > 0) record.setReportedAmount(newPaid);
+        appendNote(record, "+৳" + req.getAmount() + " recorded by admin", req.getNote());
         deriveStatus(record);
         billingRepository.save(record);
         return getDetail(recordId);
     }
 
+    /**
+     * School-side action: school says "we've paid this much". Bumps
+     * reported_amount; verified paid_amount stays put. Status flips to
+     * AWAITING_VERIFICATION so the platform admin sees the pending claim.
+     *
+     * Called by {@code /api/public/billing/bills/{id}/report-payment}
+     * (school-side) — see PublicBillingController.
+     */
+    @Transactional
+    public BillingRecordDetailResponse reportPaymentFromSchool(
+            Long recordId, ReportPaymentRequest req) {
+        PlatformBillingRecord record = getRecord(recordId);
+        if (record.getInvoicedAt() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Bill has not been sent yet");
+        }
+        BigDecimal total = record.getTotalAmount() != null ? record.getTotalAmount() : BigDecimal.ZERO;
+        BigDecimal reported = record.getReportedAmount() != null ? record.getReportedAmount() : BigDecimal.ZERO;
+        BigDecimal newReported = reported.add(req.getAmount()).setScale(2, RoundingMode.HALF_UP);
+        if (newReported.compareTo(total) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Reported amount ৳" + newReported
+                            + " would exceed bill total ৳" + total);
+        }
+        record.setReportedAmount(newReported);
+        record.setLastReportedAt(LocalDateTime.now());
+        record.setLastReportNote(req.getNote());
+        appendNote(record,
+                "+৳" + req.getAmount() + " reported by school (awaiting verification)",
+                req.getNote());
+        deriveStatus(record);
+        billingRepository.save(record);
+        return getDetail(recordId);
+    }
+
+    /**
+     * Platform-side verification of a school-reported payment.
+     * If {@code amount} is null in the request, accepts the full reported
+     * amount (paid_amount = reported_amount). Passing an explicit amount
+     * lets the admin verify less than reported (rare: dispute / bounce).
+     */
+    @Transactional
+    public BillingRecordDetailResponse verifyPayment(Long recordId, VerifyPaymentRequest req) {
+        PlatformBillingRecord record = getRecord(recordId);
+        BigDecimal total = record.getTotalAmount() != null ? record.getTotalAmount() : BigDecimal.ZERO;
+        BigDecimal paid = record.getPaidAmount() != null ? record.getPaidAmount() : BigDecimal.ZERO;
+        BigDecimal reported = record.getReportedAmount() != null ? record.getReportedAmount() : BigDecimal.ZERO;
+
+        BigDecimal newPaid;
+        if (req != null && req.getAmount() != null) {
+            newPaid = paid.add(req.getAmount()).setScale(2, RoundingMode.HALF_UP);
+        } else {
+            // Verify the full school-reported pending amount.
+            newPaid = reported;
+        }
+        if (newPaid.compareTo(total) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Verified amount ৳" + newPaid
+                            + " would exceed bill total ৳" + total);
+        }
+        if (newPaid.compareTo(paid) <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Verified amount must be greater than what's already verified");
+        }
+        record.setPaidAmount(newPaid);
+        appendNote(record,
+                "Verified ৳" + newPaid.subtract(paid) + " of school-reported payment",
+                req != null ? req.getNote() : null);
+        deriveStatus(record);
+        billingRepository.save(record);
+        return getDetail(recordId);
+    }
+
+    private void appendNote(PlatformBillingRecord record, String stamp, String userNote) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(LocalDate.now()).append(": ").append(stamp);
+        if (userNote != null && !userNote.isBlank()) {
+            sb.append(" (").append(userNote.trim()).append(")");
+        }
+        String existing = record.getNotes();
+        record.setNotes(existing == null || existing.isBlank() ? sb.toString()
+                : existing + "\n" + sb);
+    }
+
+    /** "Send to School" action — moves bill from DRAFT to SENT. */
     public PlatformBillingRecord markAsInvoiced(Long id) {
         PlatformBillingRecord record = getRecord(id);
-        record.setStatus("INVOICED");
         record.setInvoicedAt(LocalDateTime.now());
+        deriveStatus(record);
         return billingRepository.save(record);
     }
 
@@ -368,6 +474,9 @@ public class BillingService {
         PlatformBillingRecord record = getRecord(id);
         BigDecimal total = record.getTotalAmount() != null ? record.getTotalAmount() : BigDecimal.ZERO;
         record.setPaidAmount(total);
+        if (record.getReportedAmount() == null || record.getReportedAmount().compareTo(total) < 0) {
+            record.setReportedAmount(total);
+        }
         deriveStatus(record);
         return billingRepository.save(record);
     }

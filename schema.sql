@@ -218,10 +218,15 @@ CREATE TABLE IF NOT EXISTS school_billing_rates (
 );
 
 -- ── platform_billing_records (invoice headers) ─────────────────────────────
--- Status is derived from paid_amount vs total_amount:
---   paid >= total > 0  → SETTLED
---   paid > 0            → PARTIAL
---   paid == 0           → PENDING
+-- Status is derived from invoiced_at + reported_amount + paid_amount:
+--   invoiced_at IS NULL           → DRAFT
+--   reported_amount > paid_amount → AWAITING_VERIFICATION
+--   paid_amount >= total > 0      → SETTLED
+--   paid_amount > 0 < total       → PARTIAL
+--   else (sent, no payment)       → SENT
+--
+-- reported_amount = what the SCHOOL claims they paid (cumulative)
+-- paid_amount     = what the PLATFORM has verified (cumulative)
 CREATE TABLE IF NOT EXISTS platform_billing_records (
   id                  BIGINT          NOT NULL AUTO_INCREMENT,
   school_id           BIGINT              NULL,
@@ -234,8 +239,11 @@ CREATE TABLE IF NOT EXISTS platform_billing_records (
   commission_rate     DECIMAL(8,4)        NULL,
   commission_amount   DECIMAL(15,2)       NULL,
   paid_amount         DECIMAL(15,2)   NOT NULL DEFAULT 0,
-  status              VARCHAR(20)         NULL,    -- PENDING | PARTIAL | SETTLED
-  invoiced_at         DATETIME(6)         NULL,
+  reported_amount     DECIMAL(15,2)   NOT NULL DEFAULT 0,
+  last_reported_at    DATETIME(6)         NULL,
+  last_report_note    TEXT                NULL,
+  status              VARCHAR(30)         NULL,    -- DRAFT | SENT | AWAITING_VERIFICATION | PARTIAL | SETTLED
+  invoiced_at         DATETIME(6)         NULL,    -- set when admin sends the bill to the school
   settled_at          DATETIME(6)         NULL,
   notes               TEXT                NULL,
   PRIMARY KEY (id),

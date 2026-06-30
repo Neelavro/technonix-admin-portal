@@ -39,14 +39,36 @@ public class PlatformBillingRecord {
     private BigDecimal commissionAmount;
 
     /**
-     * Cumulative paid against this bill. Status is derived from this:
-     *   paid >= total → SETTLED, paid > 0 → PARTIAL, paid == 0 → PENDING.
+     * What the school claims they have paid, cumulative.
+     * Bumped when school clicks "Mark as Paid" on their Platform Bills page.
+     */
+    @Column(name = "reported_amount", precision = 15, scale = 2)
+    private BigDecimal reportedAmount;
+
+    @Column(name = "last_reported_at")
+    private LocalDateTime lastReportedAt;
+
+    /** Last note attached to a school-side payment report (txn ref, etc.). */
+    @Column(name = "last_report_note", columnDefinition = "TEXT")
+    private String lastReportNote;
+
+    /**
+     * What the platform has VERIFIED was paid, cumulative. Bumped when the
+     * platform admin clicks "Verify Payment" (or "Record Payment" manually).
+     * Status is derived from this vs total + reported_amount + invoiced_at:
+     *
+     *   invoiced_at IS NULL          → DRAFT
+     *   reported > paid              → AWAITING_VERIFICATION
+     *   paid >= total > 0            → SETTLED
+     *   paid > 0 && paid < total     → PARTIAL
+     *   otherwise (invoiced, no pay) → SENT
      */
     @Column(precision = 15, scale = 2)
     private BigDecimal paidAmount;
 
     private String status;
 
+    /** When the bill was sent to the school (was previously "invoiced"). */
     private LocalDateTime invoicedAt;
     private LocalDateTime settledAt;
 
@@ -56,5 +78,6 @@ public class PlatformBillingRecord {
     @PrePersist
     protected void onCreate() {
         if (paidAmount == null) paidAmount = BigDecimal.ZERO;
+        if (reportedAmount == null) reportedAmount = BigDecimal.ZERO;
     }
 }

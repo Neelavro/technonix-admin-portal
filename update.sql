@@ -27,3 +27,13 @@ UPDATE platform_billing_records
 CREATE INDEX idx_billing_school ON platform_billing_records (school_id);
 CREATE INDEX idx_billing_status ON platform_billing_records (status);
 CREATE INDEX idx_billing_period ON platform_billing_records (period_start, period_end);
+
+-- ── 2026-06-30: school-side payment reporting ───────────────────────────────
+-- reported_amount = what the SCHOOL claims they paid (cumulative)
+-- paid_amount     = what the PLATFORM has verified (cumulative)
+-- Status derives DRAFT / SENT / AWAITING_VERIFICATION / PARTIAL / SETTLED
+-- from invoiced_at + the two amounts vs total_amount.
+ALTER TABLE platform_billing_records
+  ADD COLUMN reported_amount  DECIMAL(15,2) NOT NULL DEFAULT 0 AFTER paid_amount,
+  ADD COLUMN last_reported_at DATETIME(6)       NULL         AFTER reported_amount,
+  ADD COLUMN last_report_note TEXT              NULL         AFTER last_reported_at;

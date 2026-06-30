@@ -7,6 +7,7 @@ import com.example.platform_admin.dto.BillingRecordSummary;
 import com.example.platform_admin.dto.BulkGenerateResult;
 import com.example.platform_admin.dto.GenerateBillingRequest;
 import com.example.platform_admin.dto.RecordPaymentRequest;
+import com.example.platform_admin.dto.VerifyPaymentRequest;
 import com.example.platform_admin.entity.PlatformBillingRecord;
 import com.example.platform_admin.service.AuditLogService;
 import com.example.platform_admin.service.BillingService;
@@ -147,7 +148,11 @@ public class BillingController {
         return ResponseEntity.ok(ApiResponse.success("Bulk generation complete", result));
     }
 
-    /** Record a (full or partial) payment against a bill. */
+    /**
+     * Admin-side direct payment entry. Bumps verified paid_amount immediately.
+     * Used when money lands without a prior school-side report (e.g. wire
+     * transfer the school didn't tag).
+     */
     @PostMapping("/{id}/payments")
     public ResponseEntity<ApiResponse> recordPayment(
             @PathVariable Long id,
@@ -160,6 +165,37 @@ public class BillingController {
                 id.toString(), ip,
                 "Recorded payment ৳" + req.getAmount() + " (status → " + detail.getStatus() + ")");
         return ResponseEntity.ok(ApiResponse.success("Payment recorded", detail));
+    }
+
+    /**
+     * Verify a school-reported payment. Body amount is optional —
+     * omit to verify the full school-reported pending amount.
+     */
+    @PostMapping("/{id}/verify-payment")
+    public ResponseEntity<ApiResponse> verifyPayment(
+            @PathVariable Long id,
+            @Valid @RequestBody(required = false) VerifyPaymentRequest req,
+            Authentication auth,
+            HttpServletRequest httpRequest) {
+        var detail = billingService.verifyPayment(id, req);
+        String ip = IpExtractorUtil.extractIp(httpRequest);
+        auditLogService.log(getAdminId(auth), auth.getName(), "VERIFY_PAYMENT", "BillingRecord",
+                id.toString(), ip,
+                "Verified payment (status → " + detail.getStatus() + ")");
+        return ResponseEntity.ok(ApiResponse.success("Payment verified", detail));
+    }
+
+    /** "Send to School" — moves DRAFT → SENT. (Alias of /invoice.) */
+    @PostMapping("/{id}/send")
+    public ResponseEntity<ApiResponse> sendToSchool(
+            @PathVariable Long id,
+            Authentication auth,
+            HttpServletRequest httpRequest) {
+        var record = billingService.markAsInvoiced(id);
+        String ip = IpExtractorUtil.extractIp(httpRequest);
+        auditLogService.log(getAdminId(auth), auth.getName(), "SEND", "BillingRecord",
+                id.toString(), ip, "Sent bill to school");
+        return ResponseEntity.ok(ApiResponse.success("Bill sent to school", record));
     }
 
     // ── Line item management (no payments yet) ───────────────────────────
